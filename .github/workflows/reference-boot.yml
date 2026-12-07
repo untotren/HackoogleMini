@@ -1,0 +1,55 @@
+name: Reference OS boot test
+
+on:
+  pull_request:
+    paths:
+      - 'googlehomemini/reconstruction/reference-os/**'
+      - '.github/workflows/reference-boot.yml'
+  push:
+    branches:
+      - 'reference-os/**'
+
+permissions:
+  contents: read
+
+jobs:
+  generic-arm-boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: debian:bookworm
+    steps:
+      - name: Install native toolchain and emulators
+        run: |
+          dpkg --add-architecture armhf
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates python3 clang lld qemu-user qemu-system-arm
+      - uses: actions/checkout@v4
+      - name: Build and verify userspace
+        working-directory: googlehomemini/reconstruction/reference-os
+        run: |
+          python3 -m unittest -v
+          python3 build.py --target armv7 --output /tmp/reference-arm
+      - name: Extract a generic Debian ARM kernel
+        run: |
+          mkdir -p /tmp/arm-kernel
+          cd /tmp/arm-kernel
+          pkg=$(apt-cache depends linux-image-armmp:armhf | awk '$1=="Depends:" && $2 ~ /^linux-image-[0-9]/ {print $2; exit}')
+          test -n "$pkg"
+          apt-get download "$pkg"
+          dpkg-deb -x ./*.deb extracted
+          find extracted/boot -name 'vmlinuz-*' -type f | head -n 1 > kernel-path
+          test -s kernel-path
+      - name: Verify PID 1 under ARM system emulation
+        working-directory: googlehomemini/reconstruction/reference-os
+        run: |
+          kernel="/tmp/arm-kernel/$(cat /tmp/arm-kernel/kernel-path)"
+          python3 boot_test.py --kernel "$kernel" --initramfs /tmp/reference-arm/initramfs.cpio.gz --log /tmp/reference-arm/boot.log --timeout 120
+      - name: Save serial log and artifact manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reference-arm-boot-evidence
+          path: |
+            /tmp/reference-arm/boot.log
+            /tmp/reference-arm/manifest.json
+          if-no-files-found: warn
